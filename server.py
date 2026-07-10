@@ -1,20 +1,25 @@
 import socket
 import threading
-import time
 import os
 
-# PRODUCTION CONFIGURATION
-TUNNEL_PORT = int(os.environ.get('PORT', 4444))  # Render assigns a dynamic port
-PUBLIC_PORT = 8080
+# Get Render's assigned port
+PORT = int(os.environ.get('PORT', 10000))
 
 # Store the tunnel connection
 tunnel_connection = None
 
 def handle_tunnel(client_socket):
     global tunnel_connection
-    print(f"✅ Local client connected!")
+    print(f"✅ Local client connected! Setting tunnel...")
     tunnel_connection = client_socket
     
+    # Send a "connected" message to the client
+    try:
+        client_socket.send(b"CONNECTED")
+    except:
+        pass
+    
+    # Keep connection alive
     while True:
         try:
             data = client_socket.recv(1024)
@@ -26,32 +31,32 @@ def handle_tunnel(client_socket):
     print(f"❌ Local client disconnected")
     tunnel_connection = None
 
-def handle_public_request(public_socket):
+def handle_browser_request(public_socket):
     global tunnel_connection
     
     if not tunnel_connection:
+        print("⚠️ No tunnel active! Sending 503...")
         public_socket.send(b"HTTP/1.1 503 Service Unavailable\r\n\r\nNo tunnel active")
         public_socket.close()
         return
     
     try:
+        # Receive browser request
         request_data = public_socket.recv(8192)
         if not request_data:
             public_socket.close()
             return
             
-        print(f"📤 Forwarding request from browser to client")
+        print(f"📤 Forwarding request to client")
         
         # Forward to client
         tunnel_connection.send(request_data)
         
-        # Get response with timeout
+        # Get response
         tunnel_connection.settimeout(10)
         response_data = tunnel_connection.recv(8192)
         
         print(f"📥 Received response from client")
-        
-        # Send back to browser
         public_socket.send(response_data)
         public_socket.close()
         
@@ -63,35 +68,45 @@ def handle_public_request(public_socket):
         print(f"❌ Error: {e}")
         public_socket.close()
 
-# Start tunnel listener
-tunnel_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-tunnel_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-tunnel_server.bind(('0.0.0.0', TUNNEL_PORT))  # Changed to 0.0.0.0 for Render
-tunnel_server.listen(10)
-print(f"🚀 Tunnel server running on port {TUNNEL_PORT}")
+# Start server on Render's port
+server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(('0.0.0.0', PORT))
+server.listen(10)
+print(f"🚀 Render server running on port {PORT}")
+print("✅ Ready for connections!")
+print("Waiting for client to connect...")
 
-# Start public HTTP listener
-public_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-public_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-public_server.bind(('0.0.0.0', PUBLIC_PORT))  # Changed to 0.0.0.0 for Render
-public_server.listen(10)
-print(f"🌐 Public server running on port {PUBLIC_PORT}")
-print("="*50)
-print("✅ PRODUCTION SERVER READY!")
-print("="*50)
-
-# Main loop
 while True:
     try:
-        tunnel_server.settimeout(0.5)
-        tunnel_socket, _ = tunnel_server.accept()
-        threading.Thread(target=handle_tunnel, args=(tunnel_socket,), daemon=True).start()
-    except:
+        server.settimeout(1.0)
+        client_socket, address = server.accept()
+        print(f"📞 Incoming connection from {address}")
+        
+        # Check if this is a tunnel client or a browser
+        # We'll read the first few bytes to decide
+        client_socket.settimeout(2.0)
+        try:
+            first_data = client_socket.recv(16)
+            if first_data.startswith(b"TUNNEL"):
+                # This is a tunnel client
+                print("🔗 Identified as TUNNEL client")
+                threading.Thread(target=handle_tunnel, args=(client_socket,), daemon=True).start()
+            else:
+                # This is a browser request
+                print("🌐 Identified as BROWSER request")
+                # Reconstruct the full request
+                full_data = first_data + client_socket.recv(8192 - len(first_data))
+                # Put it back in a new socket
+                public_socket = client_socket
+                # Handle it
+                handle_browser_request(public_socket)
+        except:
+            # If we can't read, assume it's a tunnel
+            print("🔗 Identified as TUNNEL client (fallback)")
+            threading.Thread(target=handle_tunnel, args=(client_socket,), daemon=True).start()
+            
+    except socket.timeout:
         pass
-    
-    try:
-        public_server.settimeout(0.5)
-        public_socket, _ = public_server.accept()
-        threading.Thread(target=handle_public_request, args=(public_socket,), daemon=True).start()
-    except:
-        pass
+    except Exception as e:
+        print(f"❌ Server error: {e}")
