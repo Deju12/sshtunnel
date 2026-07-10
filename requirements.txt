@@ -1,3 +1,2 @@
 # No extra packages needed for this
 # Just Python 3.9+ 
-websockets

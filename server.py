@@ -2,7 +2,7 @@ import socket
 import threading
 import time
 
-TUNNEL_PORT = 80
+TUNNEL_PORT = 8080
 PUBLIC_PORT = 8080
 
 tunnel_connection = None
