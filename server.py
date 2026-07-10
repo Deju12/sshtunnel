@@ -1,18 +1,21 @@
 import socket
 import threading
+import http.server
+import socketserver
+import json
 import time
 
-TUNNEL_PORT = 8080
-PUBLIC_PORT = 8080
+# Configuration
+TUNNEL_PORT = 80  # Port for local client to connect
+PUBLIC_PORT = 8080  # Port for internet users
 
-tunnel_connection = None
-tunnel_id_counter = 0
+# Store tunnel connections
+tunnel_connections = {}
 
-def handle_tunnel(client_socket):
-    global tunnel_connection
-    tunnel_id = tunnel_id_counter
-    print(f"✅ Local client connected! (ID: {tunnel_id})")
-    tunnel_connection = client_socket
+def handle_tunnel(client_socket, tunnel_id):
+    """Handle tunnel from your local Windows PC"""
+    print(f"✅ Local Windows PC connected! (ID: {tunnel_id})")
+    tunnel_connections[tunnel_id] = client_socket
     
     # Keep connection alive
     while True:
@@ -23,78 +26,67 @@ def handle_tunnel(client_socket):
         except:
             break
     
-    print(f"❌ Local client disconnected (ID: {tunnel_id})")
-    tunnel_connection = None
+    print(f"❌ Local Windows PC disconnected (ID: {tunnel_id})")
+    if tunnel_id in tunnel_connections:
+        del tunnel_connections[tunnel_id]
 
 def handle_public_request(public_socket):
-    global tunnel_connection
-    
-    if not tunnel_connection:
-        public_socket.send(b"HTTP/1.1 503 Service Unavailable\r\n\r\nNo tunnel active")
-        public_socket.close()
-        return
-    
+    """Handle request from internet user"""
     try:
-        # Receive browser request
-        request_data = public_socket.recv(8192)
-        if not request_data:
+        # Get first available tunnel
+        if not tunnel_connections:
+            public_socket.send(b"HTTP/1.1 503 Service Unavailable\r\n\r\nNo tunnel active")
             public_socket.close()
             return
-            
-        print(f"📤 Forwarding request from browser to client (size: {len(request_data)} bytes)")
         
-        # Forward to local client
-        tunnel_connection.send(request_data)
+        tunnel_id = list(tunnel_connections.keys())[0]
+        tunnel = tunnel_connections[tunnel_id]
         
-        # Get response from client (with timeout)
-        tunnel_connection.settimeout(10)
-        response_data = tunnel_connection.recv(8192)
+        # Read request from internet user
+        request_data = public_socket.recv(8192)
         
-        print(f"📥 Received response from client (size: {len(response_data)} bytes)")
+        # Forward to Windows PC through tunnel
+        tunnel.send(request_data)
         
-        # Send back to browser
+        # Get response from Windows PC
+        response_data = tunnel.recv(8192)
+        
+        # Send back to internet user
         public_socket.send(response_data)
-        public_socket.close()  # Important: Close the connection
-        
-    except socket.timeout:
-        print("⏰ Client timeout!")
-        public_socket.send(b"HTTP/1.1 504 Gateway Timeout\r\n\r\nClient timeout")
-        public_socket.close()
     except Exception as e:
-        print(f"❌ Error: {e}")
+        print(f"Error: {e}")
+    finally:
         public_socket.close()
 
 # Start tunnel listener
 tunnel_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-tunnel_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-tunnel_server.bind(('127.0.0.1', TUNNEL_PORT))
+tunnel_server.bind(('0.0.0.0', TUNNEL_PORT))
 tunnel_server.listen(10)
-print(f"🚀 LOCAL Tunnel server running on port {TUNNEL_PORT}")
+print(f"🚀 Tunnel server running on port {TUNNEL_PORT}")
 
 # Start public HTTP listener
 public_server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-public_server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-public_server.bind(('127.0.0.1', PUBLIC_PORT))
+public_server.bind(('0.0.0.0', PUBLIC_PORT))
 public_server.listen(10)
-print(f"🌐 LOCAL Public server running on port {PUBLIC_PORT}")
-print("="*50)
-print("✅ LOCAL TEST SYSTEM READY!")
-print(f"📌 Browser URL: http://localhost:{PUBLIC_PORT}")
-print(f"📌 Client connects to: localhost:{TUNNEL_PORT}")
-print("="*50)
+print(f"🌐 Public server running on port {PUBLIC_PORT}")
 
 # Main loop
+tunnel_counter = 0
 while True:
     try:
+        # Check for new tunnel connection
         tunnel_server.settimeout(0.5)
-        tunnel_socket, _ = tunnel_server.accept()
-        threading.Thread(target=handle_tunnel, args=(tunnel_socket,), daemon=True).start()
+        tunnel_socket, address = tunnel_server.accept()
+        tunnel_id = f"tunnel_{tunnel_counter}"
+        tunnel_counter += 1
+        threading.Thread(target=handle_tunnel, args=(tunnel_socket, tunnel_id)).start()
     except:
         pass
     
     try:
+        # Check for new public connection
         public_server.settimeout(0.5)
         public_socket, _ = public_server.accept()
-        threading.Thread(target=handle_public_request, args=(public_socket,), daemon=True).start()
+        threading.Thread(target=handle_public_request, args=(public_socket,)).start()
     except:
         pass
